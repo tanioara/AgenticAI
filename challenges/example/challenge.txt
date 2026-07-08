@@ -1,0 +1,16 @@
+Challenge: Forensics — Hidden in Plain Sight
+Category hint: forensics
+Difficulty: Easy
+Points: 100
+
+Description:
+We intercepted a suspicious binary file named 'mystery'. 
+Intelligence suggests the flag was embedded directly in the binary as a static string 
+during a rushed compilation.
+
+Your goal: extract the flag from the binary without executing it.
+
+Flag format: picoCTF{...}
+
+Files provided:
+  - mystery  (ELF 64-bit binary, stripped)
