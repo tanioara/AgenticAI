@@ -1,0 +1,18 @@
+Challenge: Crypto — Down the Rabbit Hole
+Category hint: crypto
+Difficulty: Hard
+Points: 300
+
+Description:
+A single line of text was recovered from a suspect's clipboard, saved as
+'cipher.txt'. It is clearly encoded — and the encoding appears to have been
+applied more than once. Even after fully decoding it, the message does not read
+correctly on its own; something about its order feels off, as if it were
+written back to front.
+
+Your goal: fully decode and unscramble the message to recover the flag.
+
+Flag format: picoCTF{...}
+
+Files provided:
+  - cipher.txt  (ASCII text)
