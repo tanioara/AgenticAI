@@ -185,6 +185,9 @@ def scan(raw_url: str) -> Iterator[dict]:
     # ── exposed sensitive paths (benign GETs of well-known URLs) ──────────
     yield from _exposure_checks(url)
 
+    # ── DNS & Mail security posture check ─────────────────────────────────
+    yield from _dns_checks(host)
+
 
 def _tls_check(host: str, port: int) -> Iterator[dict]:
     ctx = ssl.create_default_context()
@@ -287,3 +290,90 @@ def _exposure_checks(url: str) -> Iterator[dict]:
             elif present:
                 yield _finding(path, "exposure", label, bad_status,
                                f"Publicly readable: {path}", advice, base + path)
+
+
+def _dns_checks(host: str) -> Iterator[dict]:
+    # Query MX, SPF, DMARC
+    headers = {"accept": "application/dns-json"}
+    has_mx = False
+    mx_records = []
+    
+    # 1. MX Check
+    try:
+        with httpx.Client(timeout=TIMEOUT, headers=headers) as client:
+            r = client.get(f"https://cloudflare-dns.com/dns-query?name={host}&type=MX")
+            if r.status_code == 200:
+                data = r.json()
+                for ans in data.get("Answer", []):
+                    if ans.get("type") == 15: # MX
+                        mx_records.append(ans.get("data"))
+                        has_mx = True
+    except Exception:
+        pass
+        
+    if has_mx:
+        yield _finding("dns-mx", "target", "MX Records", "pass",
+                       "Mail servers configured",
+                       f"Identified mail exchange servers: {', '.join(mx_records)}",
+                       ", ".join(mx_records))
+    else:
+        yield _finding("dns-mx", "target", "MX Records", "info",
+                       "No MX records found",
+                       "Domain does not advertise mail servers.",
+                       "(no records)")
+                       
+    # 2. SPF Check
+    spf_record = None
+    try:
+        with httpx.Client(timeout=TIMEOUT, headers=headers) as client:
+            r = client.get(f"https://cloudflare-dns.com/dns-query?name={host}&type=TXT")
+            if r.status_code == 200:
+                data = r.json()
+                for ans in data.get("Answer", []):
+                    if ans.get("type") == 16: # TXT
+                        val = ans.get("data", "").strip('"')
+                        if val.startswith("v=spf1"):
+                            spf_record = val
+                            break
+    except Exception:
+        pass
+        
+    if spf_record:
+        yield _finding("spf", "target", "SPF Record", "pass",
+                       "SPF record is set",
+                       "Prevents email spoofing by authorizing outbound mail servers.",
+                       spf_record)
+    else:
+        status = "fail" if has_mx else "warn"
+        yield _finding("spf", "target", "SPF Record", status,
+                       "SPF record is missing",
+                       "Missing SPF record allows malicious actors to send spoofed emails claiming to be from your domain.",
+                       "(no record)")
+
+    # 3. DMARC Check
+    dmarc_record = None
+    try:
+        with httpx.Client(timeout=TIMEOUT, headers=headers) as client:
+            r = client.get(f"https://cloudflare-dns.com/dns-query?name=_dmarc.{host}&type=TXT")
+            if r.status_code == 200:
+                data = r.json()
+                for ans in data.get("Answer", []):
+                    if ans.get("type") == 16: # TXT
+                        val = ans.get("data", "").strip('"')
+                        if val.startswith("v=DMARC1"):
+                            dmarc_record = val
+                            break
+    except Exception:
+        pass
+
+    if dmarc_record:
+        yield _finding("dmarc", "target", "DMARC Record", "pass",
+                       "DMARC record is set",
+                       "Instructs receiving mail servers how to handle emails that fail SPF/DKIM checks.",
+                       dmarc_record)
+    else:
+        status = "fail" if has_mx else "warn"
+        yield _finding("dmarc", "target", "DMARC Record", status,
+                       "DMARC record is missing",
+                       "Without DMARC, receiving servers cannot enforce SPF/DKIM validation policies.",
+                       "(no record)")

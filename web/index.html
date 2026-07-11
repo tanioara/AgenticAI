@@ -111,7 +111,60 @@
             </div>
 
             <div id="resultBox"></div>
-            <div class="timeline" id="timeline"></div>
+            
+            <!-- CTF Tabbed Console -->
+            <div class="tab-container" style="margin-top: 24px;">
+              <div class="tab-header">
+                <button class="tab-btn active" data-tab="ctf-log">Activity Log</button>
+                <button class="tab-btn" data-tab="ctf-chat">Agent Chat Hub</button>
+                <button class="tab-btn" data-tab="ctf-metrics">Cooperation Metrics</button>
+                <button class="tab-btn" data-tab="ctf-blackboard">Agent Blackboard</button>
+              </div>
+              <div class="tab-content" id="ctf-log-content">
+                <div class="timeline" id="timeline"></div>
+              </div>
+              <div class="tab-content hidden" id="ctf-chat-content">
+                <div class="chat-hub" id="ctfChatHub"></div>
+              </div>
+              <div class="tab-content hidden" id="ctf-metrics-content">
+                <div class="metrics-dashboard" id="ctfMetricsDashboard"></div>
+              </div>
+              <div class="tab-content hidden" id="ctf-blackboard-content">
+                <div class="blackboard-layout">
+                  <div class="blackboard-card">
+                    <div class="card-title">Shared Memory / Findings</div>
+                    <div class="blackboard-kv" id="ctfBlackboardKV">
+                      <div class="empty-blackboard">No data in shared memory yet.</div>
+                    </div>
+                  </div>
+                  <div class="blackboard-card">
+                    <div class="card-title">Agent Workflow State</div>
+                    <div class="agent-visual-graph" id="ctfAgentGraphFlow">
+                      <div class="v-node" id="flow-planner" data-agent="planner">
+                        <div class="node-title">Planner</div>
+                        <div class="node-status val">Idle</div>
+                      </div>
+                      <div class="v-link" id="link-p-o"></div>
+                      <div class="v-node" id="flow-operator" data-agent="tool_operator">
+                        <div class="node-title">Operator</div>
+                        <div class="node-status val">Idle</div>
+                      </div>
+                      <div class="v-link" id="link-o-v"></div>
+                      <div class="v-node" id="flow-verifier" data-agent="verifier">
+                        <div class="node-title">Verifier</div>
+                        <div class="node-status val">Idle</div>
+                      </div>
+                      <div class="v-link" id="link-v-s"></div>
+                      <div class="v-node sandbox-node" id="flow-sandbox">
+                        <div class="node-title">Sandbox</div>
+                        <div class="node-status val">Ready</div>
+                        <div class="term-anim"></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
 
           <!-- ── web security scan view ─────────────────────────────── -->
@@ -127,31 +180,86 @@
             </div>
 
             <div class="pipeline" id="scanPipe">
-              <div class="pnode" data-stage="recon" style="--c:var(--operator)">
+              <div class="pnode clickable-agent" data-stage="recon" style="--c:var(--operator)">
                 <div class="k"><span class="status-dot"></span><span class="nm">Recon</span></div>
                 <div class="role">passive signal collection</div>
               </div>
               <div class="pconn"></div>
-              <div class="pnode" data-stage="analyst" style="--c:var(--verifier)">
+              <div class="pnode clickable-agent" data-stage="analyst" style="--c:var(--verifier)">
                 <div class="k"><span class="status-dot"></span><span class="nm">Analyst</span></div>
                 <div class="role">triages by severity</div>
               </div>
               <div class="pconn"></div>
-              <div class="pnode" data-stage="advisor" style="--c:var(--planner)">
+              <div class="pnode clickable-agent" data-stage="advisor" style="--c:var(--planner)">
                 <div class="k"><span class="status-dot"></span><span class="nm">Advisor</span></div>
                 <div class="role">grades &amp; prescribes</div>
+              </div>
+              <div class="pconn"></div>
+              <div class="pnode clickable-agent" data-stage="engineer" style="--c:var(--engineer)">
+                <div class="k"><span class="status-dot"></span><span class="nm">Engineer</span></div>
+                <div class="role">writes the fixes</div>
               </div>
             </div>
 
             <div id="scanReport"></div>
+            <div id="scanRemediation"></div>
             <div class="scan-grid">
               <div class="scan-findings-pane">
                 <div class="pane-title eyebrow">Findings</div>
                 <div id="findings" class="findings"></div>
               </div>
               <div class="scan-log-pane">
-                <div class="pane-title eyebrow">Agent Activity Log</div>
-                <div id="scanTimeline" class="timeline"></div>
+                <div class="tab-container">
+                  <div class="tab-header">
+                    <button class="tab-btn active" data-tab="scan-log">Activity Log</button>
+                    <button class="tab-btn" data-tab="scan-chat">Agent Chat Hub</button>
+                    <button class="tab-btn" data-tab="scan-metrics">Cooperation Metrics</button>
+                    <button class="tab-btn" data-tab="scan-blackboard">Agent Blackboard</button>
+                  </div>
+                  <div class="tab-content" id="scan-log-content">
+                    <div id="scanTimeline" class="timeline"></div>
+                  </div>
+                  <div class="tab-content hidden" id="scan-chat-content">
+                    <div class="chat-hub" id="scanChatHub"></div>
+                  </div>
+                  <div class="tab-content hidden" id="scan-metrics-content">
+                    <div class="metrics-dashboard" id="scanMetricsDashboard"></div>
+                  </div>
+                  <div class="tab-content hidden" id="scan-blackboard-content">
+                    <div class="blackboard-layout">
+                      <div class="blackboard-card">
+                        <div class="card-title">Shared Memory / Findings</div>
+                        <div class="blackboard-kv" id="scanBlackboardKV">
+                          <div class="empty-blackboard">No data in shared memory yet.</div>
+                        </div>
+                      </div>
+                      <div class="blackboard-card">
+                        <div class="card-title">Agent Workflow State</div>
+                        <div class="agent-visual-graph scan-graph" id="scanAgentGraphFlow">
+                          <div class="v-node" id="scan-flow-recon" data-agent="recon">
+                            <div class="node-title">Recon</div>
+                            <div class="node-status val">Idle</div>
+                          </div>
+                          <div class="v-link" id="link-r-a"></div>
+                          <div class="v-node" id="scan-flow-analyst" data-agent="analyst">
+                            <div class="node-title">Analyst</div>
+                            <div class="node-status val">Idle</div>
+                          </div>
+                          <div class="v-link" id="link-a-ad"></div>
+                          <div class="v-node" id="scan-flow-advisor" data-agent="advisor">
+                            <div class="node-title">Advisor</div>
+                            <div class="node-status val">Idle</div>
+                          </div>
+                          <div class="v-link" id="link-ad-e"></div>
+                          <div class="v-node" id="scan-flow-engineer" data-agent="engineer">
+                            <div class="node-title">Engineer</div>
+                            <div class="node-status val">Idle</div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -160,6 +268,25 @@
     </section>
   </div>
 
+  <!-- Agent Inspector Modal -->
+  <div id="agentModal" class="modal hidden">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 id="modalAgentName">Agent Profile</h2>
+        <span class="close-btn" id="modalClose">&times;</span>
+      </div>
+      <div class="modal-body">
+        <div class="eyebrow" style="margin-top: 0;">Core Directive</div>
+        <p id="modalAgentDirective" class="directive"></p>
+        <div class="eyebrow">System Instruction</div>
+        <pre id="modalAgentInstructions" class="instructions mono"></pre>
+        <div class="eyebrow">Key Capabilities</div>
+        <ul id="modalAgentCapabilities" class="capabilities"></ul>
+      </div>
+    </div>
+  </div>
+
   <script src="/app.js"></script>
 </body>
 </html>
+

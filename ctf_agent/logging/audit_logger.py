@@ -139,6 +139,14 @@ class AuditLogger:
         else:
             _console.print(f"[yellow]⚠  Unconfirmed flag candidate: {flag}[/]")
 
+    def log_debate(self, discussion: list[dict]) -> None:
+        self._write("consensus_debate", "verifier", {
+            "discussion": discussion,
+        })
+        _console.print("[bold magenta]🤝 Agent Debate Started[/]")
+        for d in discussion:
+            _console.print(f"   [yellow]{d['from']}:[/] {d['msg']}")
+
     def log_error(self, agent: str, error: str) -> None:
         self._write("error", agent, {"error": error})
         _console.print(f"[bold red]⚠  Error ({agent}):[/] {error[:200]}")

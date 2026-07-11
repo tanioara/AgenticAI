@@ -141,6 +141,46 @@ Produce your decision JSON now.
     audit.log_analysis(agent="verifier", notes=note, flag_candidate=flag_candidate)
     audit.log_decision(decision=decision, reason=note)
 
+    # ── Consensus Debate (Triggered on failures or replan) ────────────────
+    if consecutive_fails >= 1 or decision == "replan":
+        try:
+            debate_prompt = f"""\
+You are moderating a debate between two specialized security agents:
+1. "Optimistic Operator": An agent focused on trying more shell command variants, inspecting files, and searching for flags.
+2. "Skeptic Auditor": An agent focused on logic, checking if we are going in circles, verifying constraints, and recommending a strategy change.
+
+They are debating the next step for a CTF challenge because the last tool failed or a replan is needed.
+Target category: {state.get('category', 'unknown')}
+Last tool output (first 200 chars): {last_output[:200]}
+Last verifier note: {note}
+
+Generate a brief, 2-turn dialogue between the two agents (1 message each) discussing why the last step failed and what to try next.
+Output ONLY valid JSON, no markdown fences, no prose:
+[
+  {{"from": "Optimistic Operator", "msg": "<optimistic suggestion/observation>"}},
+  {{"from": "Skeptic Auditor", "msg": "<skeptic critique and recommendation>"}}
+]
+"""
+            resp_debate = llm.invoke([
+                SystemMessage(content="You generate debate dialogues between AI agents. Output JSON only."),
+                HumanMessage(content=debate_prompt)
+            ])
+            raw_debate = resp_debate.content.strip()
+            import json
+            # Handle possible markdown fences
+            if raw_debate.startswith("```"):
+                raw_debate = re.sub(r"^```(?:json)?\n|```$", "", raw_debate, flags=re.MULTILINE).strip()
+            discussion = json.loads(raw_debate)
+            if isinstance(discussion, list) and len(discussion) >= 2:
+                audit.log_debate(discussion)
+        except Exception as e:
+            logger.warning("Debate generation failed, using fallback: %s", e)
+            fallback = [
+                {"from": "Optimistic Operator", "msg": f"The last command failed with output preview: '{last_output[:80]}'. Let's verify permissions or try alternate flags."},
+                {"from": "Skeptic Auditor", "msg": f"We are hit with failures or replans. Let's analyze if our assumptions about the challenge category ({state.get('category')}) are correct."}
+            ]
+            audit.log_debate(fallback)
+
     flag_confirmed = decision == "flag_found"
     if flag_confirmed and flag_candidate:
         audit.log_flag(flag=flag_candidate, confirmed=True)

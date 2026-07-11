@@ -119,6 +119,131 @@ def triage(target: str, findings: list[dict]) -> dict[str, dict]:
     return result
 
 
+# ── Remediation Engineer ──────────────────────────────────────────────────────
+# Curated, correct config snippets keyed by finding id. Used as the reliable
+# ground truth so the Engineer never ships hallucinated security config.
+_FIX_LIBRARY: dict[str, dict] = {
+    "hsts": {"platform": "nginx",
+             "code": 'add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;',
+             "note": "Add inside the HTTPS server block, then submit the domain to hstspreload.org."},
+    "csp": {"platform": "nginx",
+            "code": 'add_header Content-Security-Policy "default-src \'self\'; object-src \'none\'; frame-ancestors \'none\'; base-uri \'self\';" always;',
+            "note": "Start strict, then widen per-source as needed. Test in Report-Only mode first."},
+    "xfo": {"platform": "nginx",
+            "code": 'add_header X-Frame-Options "DENY" always;',
+            "note": "Or use CSP 'frame-ancestors' for finer control."},
+    "xcto": {"platform": "nginx",
+             "code": 'add_header X-Content-Type-Options "nosniff" always;',
+             "note": "Stops MIME-sniffing of responses."},
+    "refpol": {"platform": "nginx",
+               "code": 'add_header Referrer-Policy "strict-origin-when-cross-origin" always;',
+               "note": "Limits how much of the URL leaks to third parties."},
+    "permpol": {"platform": "nginx",
+                "code": 'add_header Permissions-Policy "geolocation=(), camera=(), microphone=()" always;',
+                "note": "Disable browser features the site does not use."},
+    "https-redirect": {"platform": "nginx",
+                       "code": "server {\n    listen 80;\n    server_name _;\n    return 301 https://$host$request_uri;\n}",
+                       "note": "Force every plaintext request onto HTTPS."},
+    "disclosure": {"platform": "nginx",
+                   "code": "server_tokens off;\nproxy_hide_header X-Powered-By;",
+                   "note": "Stop advertising server/framework versions."},
+    "tls-version": {"platform": "nginx",
+                    "code": "ssl_protocols TLSv1.2 TLSv1.3;\nssl_prefer_server_ciphers on;",
+                    "note": "Drop TLS 1.0/1.1 entirely."},
+    "cookies": {"platform": "app",
+                "code": "Set-Cookie: session=<value>; Secure; HttpOnly; SameSite=Lax; Path=/",
+                "note": "Set these attributes wherever your app issues cookies."},
+    "git": {"platform": "nginx",
+            "code": "location ~ /\\.(git|env|svn|hg) {\n    deny all;\n    return 404;\n}",
+            "note": "Block access to VCS and secret files at the web-server layer."},
+    "env": {"platform": "nginx",
+            "code": "location ~ /\\.(git|env|svn|hg) {\n    deny all;\n    return 404;\n}",
+            "note": "Block access to VCS and secret files at the web-server layer."},
+    "tls-expiry": {"platform": "shell",
+                   "code": "sudo certbot renew --quiet && sudo systemctl reload nginx",
+                   "note": "Automate renewal via a cron/systemd timer so it never lapses."},
+    "tls-cert": {"platform": "shell",
+                 "code": "sudo certbot --nginx -d example.com",
+                 "note": "Issue a valid, trusted certificate for the exact hostname."},
+    "spf": {"platform": "dns",
+            "code": "TXT  @  v=spf1 a mx ~all",
+            "note": "Publish an SPF record to specify authorized sending hosts for the domain."},
+    "dmarc": {"platform": "dns",
+              "code": "TXT  _dmarc  v=DMARC1; p=quarantine; pct=100; rua=mailto:dmarc-reports@example.com",
+              "note": "Configure a DMARC policy named _dmarc to protect the domain against spoofing."},
+}
+
+
+def _lib_key(fid: str) -> str | None:
+    if fid in _FIX_LIBRARY:
+        return fid
+    if ".git" in fid:
+        return "git"
+    if ".env" in fid:
+        return "env"
+    return None
+
+
+_ENGINEER_PROMPT = """\
+You are a Remediation Engineer. Given a list of confirmed web-security findings and
+reference server-config snippets, produce concrete, copy-paste fixes a developer can
+apply immediately. Prefer nginx unless the fix is application-level.
+
+Rules:
+- Use the provided reference snippets VERBATIM when one is given; never invent header
+  or config syntax.
+- One fix per finding. Keep `note` to a single practical sentence.
+
+Output ONLY valid JSON, no fences:
+{"fixes":[{"id":"<finding id>","issue":"<short title>","platform":"<nginx|apache|app|shell>","code":"<copy-paste snippet>","note":"<one sentence>"}]}
+"""
+
+
+def remediate(target: str, assessed: list[dict]) -> dict:
+    """The Remediation Engineer agent: turn findings into copy-paste fixes."""
+    actionable = [
+        f for f in assessed
+        if f.get("status") in ("fail", "warn")
+        or f.get("severity") in ("critical", "high", "medium")
+    ]
+    # Deterministic baseline straight from the curated library.
+    base: list[dict] = []
+    for f in actionable:
+        key = _lib_key(f["id"])
+        if not key:
+            continue
+        lib = _FIX_LIBRARY[key]
+        base.append({
+            "id": f["id"], "issue": f.get("check", f.get("title", key)),
+            "platform": lib["platform"], "code": lib["code"], "note": lib["note"],
+        })
+    if not base and not actionable:
+        return {"fixes": []}
+
+    # Let the Engineer refine / cover anything the library missed.
+    try:
+        payload = {
+            "findings": [{"id": f["id"], "title": f["title"], "severity": f.get("severity"),
+                          "status": f.get("status")} for f in actionable],
+            "reference_snippets": base,
+        }
+        resp = _llm().invoke([
+            SystemMessage(content=_ENGINEER_PROMPT),
+            HumanMessage(content=f"TARGET: {target}\n{json.dumps(payload, indent=2)}"),
+        ])
+        parsed = _parse_json(resp.content)
+        fixes = (parsed or {}).get("fixes")
+        if fixes:
+            # keep only well-formed entries; fall back to base if empty
+            clean = [x for x in fixes if x.get("code") and x.get("issue")]
+            if clean:
+                return {"fixes": clean}
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Remediation Engineer LLM unavailable, using library fixes: %s", e)
+
+    return {"fixes": base}
+
+
 def advise(target: str, assessed: list[dict]) -> dict:
     """Produce the overall grade + executive summary + prioritised remediation."""
     counts: dict[str, int] = {}

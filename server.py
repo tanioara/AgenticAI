@@ -335,6 +335,13 @@ async def _run_scan_stream(url: str):
     assessed = [f for f in findings if f.get("severity")]
     report = await loop.run_in_executor(None, analyst.advise, url, assessed)
     yield _sse({"kind": "report", "report": report})
+
+    # ── Remediation Engineer: turn findings into copy-paste fixes (LLM) ────
+    yield _sse({"kind": "stage", "stage": "engineer", "state": "start"})
+    remediation = await loop.run_in_executor(None, analyst.remediate, url, assessed)
+    yield _sse({"kind": "remediation", "fixes": remediation.get("fixes", [])})
+    yield _sse({"kind": "stage", "stage": "engineer", "state": "done"})
+
     yield _sse({"kind": "done", "grade": report.get("grade")})
 
 
@@ -353,6 +360,36 @@ def api_session(name: str):
     if not path.exists() or ".." in name or "/" in name:
         return JSONResponse({"error": "not found"}, status_code=404)
     return FileResponse(path, media_type="application/json", filename=name)
+
+
+@app.get("/api/challenge/{cid}/session")
+def api_challenge_session(cid: str):
+    """Find the latest session log for a given challenge ID."""
+    if not LOGS_DIR.exists():
+        return JSONResponse({"session": None})
+    sessions = sorted(LOGS_DIR.glob("session_*.jsonl"), key=os.path.getmtime, reverse=True)
+    catalog = discover()
+    target_item = catalog.get(cid)
+    for path in sessions:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                first_line = fh.readline()
+                if not first_line:
+                    continue
+                e = json.loads(first_line)
+                if e.get("event") == "challenge_received":
+                    # Check if the challenge ID matches
+                    files = e.get("files", [])
+                    if any(cid in str(f) for f in files):
+                        return JSONResponse({"session": path.name})
+                    if target_item:
+                        chal_text = Path(target_item["_challenge_path"]).read_text(encoding="utf-8", errors="replace")
+                        if chal_text.strip() == e.get("text_preview", "").strip():
+                            return JSONResponse({"session": path.name})
+        except Exception:
+            continue
+    return JSONResponse({"session": None})
+
 
 
 # ── Static front-end (mounted last so /api/* wins) ────────────────────────────

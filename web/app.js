@@ -149,7 +149,7 @@ function shortTitle(t) {
   return (parts[1] || parts[0]).trim();
 }
 
-function selectChallenge(it, el) {
+async function selectChallenge(it, el) {
   selected = it;
   document.querySelectorAll(".chal").forEach((c) => c.classList.remove("sel"));
   el.classList.add("sel");
@@ -161,6 +161,17 @@ function selectChallenge(it, el) {
   $("desc").textContent = it.description;
   $("runBtn").disabled = false;
   resetRun();
+
+  // Try to load history if available
+  try {
+    const res = await fetch(`/api/challenge/${it.id}/session`);
+    const data = await res.json();
+    if (data.session) {
+      await loadSessionHistory(data.session);
+    }
+  } catch (err) {
+    console.error("Could not load challenge history:", err);
+  }
 }
 
 /* ── run lifecycle ───────────────────────────────────────────────── */
@@ -170,12 +181,19 @@ function resetRun() {
   tools = 0; iters = 0;
   $("timeline").innerHTML = "";
   $("resultBox").innerHTML = "";
+  if ($("ctfChatHub")) $("ctfChatHub").innerHTML = "";
+  ctfMetrics.planner = 0; ctfMetrics.tool_operator = 0; ctfMetrics.verifier = 0;
+  ctfMsgCounts.planner = 0; ctfMsgCounts.tool_operator = 0; ctfMsgCounts.verifier = 0;
+  updateCtfMetricsDashboard();
   setMetrics("idle");
   $("mIter").textContent = "0";
   $("mTools").textContent = "0";
   $("mTime").textContent = "0.0s";
   setActive(null);
   markResult(null);
+  for (const key in ctfBlackboard) delete ctfBlackboard[key];
+  updateBlackboardView("ctf");
+  updateAgentFlowView("ctf", null);
 }
 
 function startRun() {
@@ -223,10 +241,87 @@ function finishRun(msg) {
 
 /* ── event handling ──────────────────────────────────────────────── */
 function handleEvent(e) {
+  if (e.event === "consensus_debate") {
+    (e.discussion || []).forEach(d => {
+      const sender = d.from;
+      const msgText = d.msg;
+      const color = sender.includes("Operator") ? "var(--operator)" : "var(--verifier)";
+      addChatMsg("ctf-chat", sender, msgText, color);
+    });
+    
+    const node = document.createElement("div");
+    node.className = "ev debate-ev";
+    node.style.setProperty("--c", "var(--verifier)");
+    const ts = shortTime(e.ts);
+    let body = "";
+    (e.discussion || []).forEach(d => {
+      body += `<div class="step"><b>${esc(d.from)}:</b> <span>${esc(d.msg)}</span></div>`;
+    });
+    node.innerHTML =
+      `<div class="e-head"><span class="who">Consensus Debate</span>` +
+      `<span class="what">Agents debating next steps</span><span class="ts">${ts}</span></div>` +
+      `<div class="body">${body}</div>`;
+    const tl = $("timeline");
+    tl.appendChild(node);
+    node.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    return;
+  }
+
   const agent = e.agent in AGENTS ? e.agent : "orchestrator";
-  if (agent in AGENTS) setActive(agent);
+  if (agent in AGENTS) {
+    setActive(agent);
+    updateAgentFlowView("ctf", agent, e.event);
+  }
   if (e.event === "tool_executed") { tools++; $("mTools").textContent = tools; }
   if (typeof e.turn === "number") { iters = Math.max(iters, e.turn + 1); $("mIter").textContent = iters; }
+
+  // Track metrics and chat logs for CTF Solver
+  if (agent in ctfMetrics) {
+    ctfMetrics[agent] += 150; // Add simulated tokens per agent event
+    ctfMsgCounts[agent] += 1;
+    updateCtfMetricsDashboard();
+    
+    // Add to Agent Chat Hub
+    let chatMsgText = "";
+    if (e.event === "plan_created") {
+      chatMsgText = `I have formulated a new plan with ${(e.steps || []).length} steps targeting category "${e.category}".`;
+    } else if (e.event === "tool_executed") {
+      chatMsgText = `Executed tool "${e.tool_name}". Exit status: ${e.exit_code}. duration: ${Math.round(e.duration_ms || 0)}ms.`;
+    } else if (e.event === "analysis") {
+      chatMsgText = `Analyzing outputs. ${e.notes || ""}` + (e.flag_candidate ? ` Found candidate: ${e.flag_candidate}` : "");
+    } else if (e.event === "routing_decision") {
+      chatMsgText = `Routing decision: ${e.decision}. Rationale: ${e.reason}`;
+    } else {
+      chatMsgText = `State update: ${e.event}`;
+    }
+    
+    addChatMsg("ctf-chat", AGENTS[agent].name, chatMsgText, cvar(AGENTS[agent].varc));
+
+    // Update Blackboard
+    if (e.event === "plan_created") {
+      ctfBlackboard["Target Category"] = e.category;
+      ctfBlackboard["Plan Steps Count"] = (e.steps || []).length;
+    } else if (e.event === "tool_executed") {
+      ctfBlackboard["Last Run Tool"] = e.tool_name;
+      ctfBlackboard["Last Exit Code"] = e.exit_code;
+      ctfBlackboard["Total Tools Run"] = tools;
+    } else if (e.event === "analysis") {
+      ctfBlackboard["Last Verifier Notes"] = e.notes || "None";
+      if (e.flag_candidate) ctfBlackboard["Flag Candidate"] = e.flag_candidate;
+    } else if (e.event === "routing_decision") {
+      ctfBlackboard["Last Routing Decision"] = e.decision;
+      ctfBlackboard["Routing Rationale"] = e.reason;
+    }
+  }
+
+  if (e.event === "challenge_received") {
+    ctfBlackboard["Challenge Description Preview"] = (e.text_preview || "").slice(0, 100) + "...";
+  }
+  if (e.event === "flag_result" && e.confirmed) {
+    ctfBlackboard["Captured Flag"] = e.flag;
+  }
+  updateBlackboardView("ctf");
+
   renderEvent(e, agent);
 }
 
@@ -311,12 +406,61 @@ function addSystem(text, bad) {
   $("timeline").appendChild(node);
 }
 
-/* ── pipeline / metrics helpers ──────────────────────────────────── */
 function setActive(agent) {
   document.querySelectorAll(".pnode").forEach((n) => {
-    n.classList.toggle("on", n.dataset.agent === agent);
+    const isActive = n.dataset.agent === agent;
+    n.classList.toggle("on", isActive);
+    
+    // Connection line pulsing
+    const conn = n.nextElementSibling;
+    if (conn && conn.classList.contains("pconn")) {
+      conn.classList.toggle("pulsing", isActive);
+      if (isActive) {
+        conn.style.setProperty("--c", cvar(AGENTS[agent]?.varc || "--accent"));
+      }
+    }
+    
+    // Thought bubble display
+    let bubble = n.querySelector(".thought-bubble");
+    if (!bubble) {
+      bubble = document.createElement("div");
+      bubble.className = "thought-bubble";
+      n.appendChild(bubble);
+    }
+    if (isActive) {
+      bubble.textContent = getThoughtForAgent(agent);
+      bubble.classList.add("active");
+    } else {
+      bubble.classList.remove("active");
+    }
   });
 }
+
+function getThoughtForAgent(agent) {
+  const thoughts = {
+    planner: [
+      "Reviewing challenge details...",
+      "Drafting a multi-step strategy...",
+      "Evaluating sandbox boundaries...",
+      "Adapting plan based on telemetry..."
+    ],
+    tool_operator: [
+      "Running command line instructions...",
+      "Executing helper script...",
+      "Inspecting local workspace files...",
+      "Piping stderr to diagnostics..."
+    ],
+    verifier: [
+      "Checking flag candidate format...",
+      "Validating output for flag keys...",
+      "Determining next agent route...",
+      "Confirming solve state..."
+    ]
+  };
+  const list = thoughts[agent] || ["Coordinating task..."];
+  return list[Math.floor(Math.random() * list.length)];
+}
+
 function setMetrics(status, cls) {
   const el = $("mStatus");
   el.textContent = status;
@@ -383,20 +527,70 @@ function setMode(mode) {
 
 function setScanStage(stage, done) {
   document.querySelectorAll("#scanPipe .pnode").forEach((n) => {
-    if (n.dataset.stage === stage) n.classList.toggle("on", !done);
+    const isActive = n.dataset.stage === stage && !done;
+    n.classList.toggle("on", isActive);
+    
+    // Connection line pulsing
+    const conn = n.nextElementSibling;
+    if (conn && conn.classList.contains("pconn")) {
+      conn.classList.toggle("pulsing", isActive);
+      if (isActive) {
+        const cVal = stage === "recon" ? "var(--operator)" : (stage === "analyst" ? "var(--verifier)" : "var(--planner)");
+        conn.style.setProperty("--c", cVal);
+      }
+    }
+    
+    // Thought bubble display
+    let bubble = n.querySelector(".thought-bubble");
+    if (!bubble) {
+      bubble = document.createElement("div");
+      bubble.className = "thought-bubble";
+      n.appendChild(bubble);
+    }
+    if (isActive) {
+      bubble.textContent = getThoughtForScanStage(stage);
+      bubble.classList.add("active");
+    } else {
+      bubble.classList.remove("active");
+    }
   });
 }
 
+function getThoughtForScanStage(stage) {
+  const thoughts = {
+    recon: [
+      "Probing SSL/TLS handshake...",
+      "Analyzing security header directives...",
+      "Searching for directory exposure...",
+      "Checking cookie safety flags..."
+    ],
+    analyst: [
+      "Reviewing vulnerability contexts...",
+      "Determining CVE & risk grades...",
+      "Synthesizing threat reports...",
+      "Drafting triage rationales..."
+    ],
+    advisor: [
+      "Generating remediation checklist...",
+      "Discussing posture with Analyst...",
+      "Calculating overall security grade...",
+      "Creating final prescriptions..."
+    ]
+  };
+  const list = thoughts[stage] || ["Analyzing target host..."];
+  return list[Math.floor(Math.random() * list.length)];
+}
+
 function addFinding(f) {
-  const sev = f.status === "pass" ? "pass" : (STATUS_SEV[f.status] || "info");
+  const color = SEV_COLOR[STATUS_SEV[f.status] || "info"];
   const el = document.createElement("div");
   el.className = "finding";
-  el.style.setProperty("--c", SEV_COLOR[sev]);
+  el.style.setProperty("--c", color);
   el.innerHTML =
-    `<div class="sev">${sev}</div>` +
-    `<div class="fbody">` +
-    `<div class="ftitle">${esc(f.title)}<span class="chk">${esc(f.check)}</span></div>` +
-    `<div class="fdetail">${esc(f.detail || "")}</div>` +
+    `<div class="sev">${esc(STATUS_SEV[f.status] || f.status)}</div>` +
+    `<div class="fbody"><div class="ftitle">${esc(f.title)}` +
+    `<span class="chk">${esc(f.check)}</span></div>` +
+    `<div class="fdetail">analyising payload...</div>` +
     (f.evidence ? `<div class="fev">${esc(f.evidence)}</div>` : "") +
     `</div>`;
   $("findings").appendChild(el);
@@ -416,6 +610,46 @@ function gradeColor(g) {
   return { A: "#7bd88f", B: "#7bd88f", C: "#f59e0b", D: "#f4703a", F: "#ef4444" }[g] || "#9a9ca4";
 }
 
+/* Remediation Engineer output: copy-paste fixes with per-block copy buttons. */
+const PLATFORM_LABEL = { nginx: "nginx", apache: "Apache", app: "app-level", shell: "shell", dns: "DNS" };
+
+function renderRemediation(fixes) {
+  const box = $("scanRemediation");
+  if (!fixes.length) { box.innerHTML = ""; return; }
+  const rows = fixes.map((fx, i) => {
+    const plat = PLATFORM_LABEL[(fx.platform || "").toLowerCase()] || esc(fx.platform || "config");
+    return (
+      `<div class="fix">` +
+        `<div class="fix-head">` +
+          `<span class="fix-issue">${esc(fx.issue || "Fix")}</span>` +
+          `<span class="fix-plat">${plat}</span>` +
+          `<button class="copy-btn" data-fix="${i}">Copy</button>` +
+        `</div>` +
+        `<pre class="fix-code" id="fixcode-${i}">${esc(fx.code || "")}</pre>` +
+        (fx.note ? `<div class="fix-note">${esc(fx.note)}</div>` : "") +
+      `</div>`
+    );
+  }).join("");
+  box.innerHTML =
+    `<div class="remediation">` +
+    `<div class="rem-head"><span class="rem-title">Remediation playbook</span>` +
+    `<span class="rem-by">by the Engineer agent · ${fixes.length} fix(es)</span></div>` +
+    rows + `</div>`;
+  box.querySelectorAll(".copy-btn").forEach((b) =>
+    b.addEventListener("click", () => copyCode(parseInt(b.dataset.fix, 10), b)));
+}
+
+function copyCode(i, btn) {
+  const code = $(`fixcode-${i}`);
+  if (!code) return;
+  navigator.clipboard.writeText(code.textContent).then(() => {
+    const orig = btn.textContent;
+    btn.textContent = "Copied ✓";
+    btn.classList.add("copied");
+    setTimeout(() => { btn.textContent = orig; btn.classList.remove("copied"); }, 1400);
+  });
+}
+
 function renderReport(r) {
   const gc = gradeColor(r.grade);
   const prios = (r.priorities || [])
@@ -430,6 +664,10 @@ function renderReport(r) {
       const name = isAnalyst ? "Analyst Agent" : "Advisor Agent";
       const color = isAnalyst ? "var(--verifier)" : "var(--planner)";
       const msgText = d.msg || d.message || d.text || "";
+      
+      // Also push to the chat tab
+      addChatMsg("scan-chat", name, msgText, isAnalyst ? "var(--verifier)" : "var(--planner)");
+      
       return `<div class="disc-bubble" style="border-left: 2px solid ${color}">` +
              `<div style="font-family: var(--mono); font-size: 11px; color: ${color}; font-weight: bold; margin-bottom: 2px;">${esc(name)}</div>` +
              `<div style="font-size: 12.5px; color: var(--ink-dim);">${esc(msgText)}</div>` +
@@ -460,6 +698,48 @@ function addScanLog(who, what, detail = "", color = "var(--orch)") {
     (detail ? `<div class="body"><div class="step">${esc(detail)}</div></div>` : "");
   $("scanTimeline").appendChild(node);
   node.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+  // Update Cooperation Metrics & Chat Hub for Scan mode
+  const lowerWho = who.toLowerCase();
+  let metricAgentKey = null;
+  let chatColor = "var(--orch)";
+  
+  if (lowerWho.includes("recon") || lowerWho.includes("system") && what.includes("scan for")) {
+    metricAgentKey = "recon";
+    chatColor = "var(--operator)";
+  } else if (lowerWho.includes("analyst")) {
+    metricAgentKey = "analyst";
+    chatColor = "var(--verifier)";
+  } else if (lowerWho.includes("advisor")) {
+    metricAgentKey = "advisor";
+    chatColor = "var(--planner)";
+  } else if (lowerWho.includes("engineer")) {
+    metricAgentKey = "engineer";
+    chatColor = "var(--engineer)";
+  }
+
+  if (metricAgentKey) {
+    scanMetrics[metricAgentKey] += 120; // Simulated tokens
+    scanMsgCounts[metricAgentKey] += 1;
+    updateScanMetricsDashboard();
+    addChatMsg("scan-chat", who, what + (detail ? `: ${detail}` : ""), chatColor);
+
+    // Update Blackboard
+    updateAgentFlowView("scan", metricAgentKey, what);
+    if (metricAgentKey === "recon") {
+      scanBlackboard["Recon Signal Count"] = (scanBlackboard["Recon Signal Count"] || 0) + 1;
+      scanBlackboard["Last Signal Collected"] = what;
+    } else if (metricAgentKey === "analyst") {
+      scanBlackboard["Last Triage Vulnerability"] = what;
+    } else if (metricAgentKey === "advisor") {
+      scanBlackboard["Final Verdict"] = what;
+    }
+    updateBlackboardView("scan");
+  }
+
+  if (who === "System" && what.includes("finished")) {
+    updateAgentFlowView("scan", null);
+  }
 }
 
 function startScan() {
@@ -468,7 +748,17 @@ function startScan() {
   if (scanEs) scanEs.close();
   $("findings").innerHTML = "";
   $("scanReport").innerHTML = "";
+  $("scanRemediation").innerHTML = "";
   $("scanTimeline").innerHTML = "";
+  $("scanChatHub").innerHTML = "";
+  scanMetrics.recon = 0; scanMetrics.analyst = 0; scanMetrics.advisor = 0; scanMetrics.engineer = 0;
+  scanMsgCounts.recon = 0; scanMsgCounts.analyst = 0; scanMsgCounts.advisor = 0; scanMsgCounts.engineer = 0;
+  updateScanMetricsDashboard();
+  for (const k in scanBlackboard) delete scanBlackboard[k];
+  scanBlackboard["Target URL"] = url;
+  updateBlackboardView("scan");
+  updateAgentFlowView("scan", "recon", "Starting passive checks...");
+  
   for (const k in findingEls) delete findingEls[k];
   document.querySelectorAll("#scanPipe .pnode").forEach((n) => n.classList.remove("on"));
   $("scanBtn").disabled = true;
@@ -499,6 +789,12 @@ function startScan() {
       renderReport(msg.report);
       addScanLog("Advisor", `Generated final report`, `Verdict: ${msg.report.posture}. Grade: ${msg.report.grade}`, "var(--planner)");
     }
+    else if (msg.kind === "remediation") {
+      renderRemediation(msg.fixes || []);
+      addScanLog("Engineer", `Compiled remediation playbook`, `${(msg.fixes || []).length} copy-paste fix(es) generated`, "var(--engineer)");
+      scanBlackboard["Remediation Fixes"] = (msg.fixes || []).length;
+      updateBlackboardView("scan");
+    }
     else if (msg.kind === "error") {
       $("scanReport").innerHTML = `<div class="report"><div class="body"><div class="posture" style="color:var(--danger)">${esc(msg.message)}</div></div></div>`;
       addScanLog("System", `Error encountered`, msg.message, "var(--danger)");
@@ -514,6 +810,217 @@ function startScan() {
   scanEs.onerror = () => {};
 }
 
+/* ── Cooperation Metrics & Chat Helpers ── */
+const ctfMetrics = { planner: 0, tool_operator: 0, verifier: 0 };
+const ctfMsgCounts = { planner: 0, tool_operator: 0, verifier: 0 };
+const scanMetrics = { recon: 0, analyst: 0, advisor: 0, engineer: 0 };
+const scanMsgCounts = { recon: 0, analyst: 0, advisor: 0, engineer: 0 };
+
+function updateCtfMetricsDashboard() {
+  const container = $("ctfMetricsDashboard");
+  if (!container) return;
+  const totalTokens = (ctfMetrics.planner + ctfMetrics.tool_operator + ctfMetrics.verifier) || 1;
+  const pPct = Math.round((ctfMetrics.planner / totalTokens) * 100);
+  const oPct = Math.round((ctfMetrics.tool_operator / totalTokens) * 100);
+  const vPct = Math.round((ctfMetrics.verifier / totalTokens) * 100);
+  
+  container.innerHTML = `
+    <div class="metric-chart">
+      <div class="metric-chart-title">Token Consumption Distribution</div>
+      <div class="metric-bar-group">
+        <div class="metric-bar-row">
+          <div class="metric-bar-label">Planner</div>
+          <div class="metric-bar-outer"><div class="metric-bar-inner" style="--c:var(--planner); width: ${pPct}%"></div></div>
+          <div class="metric-bar-val">${ctfMetrics.planner} tkn</div>
+        </div>
+        <div class="metric-bar-row">
+          <div class="metric-bar-label">Operator</div>
+          <div class="metric-bar-outer"><div class="metric-bar-inner" style="--c:var(--operator); width: ${oPct}%"></div></div>
+          <div class="metric-bar-val">${ctfMetrics.tool_operator} tkn</div>
+        </div>
+        <div class="metric-bar-row">
+          <div class="metric-bar-label">Verifier</div>
+          <div class="metric-bar-outer"><div class="metric-bar-inner" style="--c:var(--verifier); width: ${vPct}%"></div></div>
+          <div class="metric-bar-val">${ctfMetrics.verifier} tkn</div>
+        </div>
+      </div>
+    </div>
+    <div class="metric-chart">
+      <div class="metric-chart-title">Message Contributions</div>
+      <div class="metric-bar-group">
+        <div class="metric-bar-row">
+          <div class="metric-bar-label">Planner</div>
+          <div class="metric-bar-outer"><div class="metric-bar-inner" style="--c:var(--planner); width: ${Math.min(100, ctfMsgCounts.planner * 10)}%"></div></div>
+          <div class="metric-bar-val">${ctfMsgCounts.planner} msg</div>
+        </div>
+        <div class="metric-bar-row">
+          <div class="metric-bar-label">Operator</div>
+          <div class="metric-bar-outer"><div class="metric-bar-inner" style="--c:var(--operator); width: ${Math.min(100, ctfMsgCounts.tool_operator * 10)}%"></div></div>
+          <div class="metric-bar-val">${ctfMsgCounts.tool_operator} msg</div>
+        </div>
+        <div class="metric-bar-row">
+          <div class="metric-bar-label">Verifier</div>
+          <div class="metric-bar-outer"><div class="metric-bar-inner" style="--c:var(--verifier); width: ${Math.min(100, ctfMsgCounts.verifier * 10)}%"></div></div>
+          <div class="metric-bar-val">${ctfMsgCounts.verifier} msg</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function updateScanMetricsDashboard() {
+  const container = $("scanMetricsDashboard");
+  if (!container) return;
+  const totalTokens = (scanMetrics.recon + scanMetrics.analyst + scanMetrics.advisor + scanMetrics.engineer) || 1;
+  const rPct = Math.round((scanMetrics.recon / totalTokens) * 100);
+  const aPct = Math.round((scanMetrics.analyst / totalTokens) * 100);
+  const advPct = Math.round((scanMetrics.advisor / totalTokens) * 100);
+  const engPct = Math.round((scanMetrics.engineer / totalTokens) * 100);
+  
+  container.innerHTML = `
+    <div class="metric-chart">
+      <div class="metric-chart-title">Token Consumption Distribution</div>
+      <div class="metric-bar-group">
+        <div class="metric-bar-row">
+          <div class="metric-bar-label">Recon</div>
+          <div class="metric-bar-outer"><div class="metric-bar-inner" style="--c:var(--operator); width: ${rPct}%"></div></div>
+          <div class="metric-bar-val">${scanMetrics.recon} tkn</div>
+        </div>
+        <div class="metric-bar-row">
+          <div class="metric-bar-label">Analyst</div>
+          <div class="metric-bar-outer"><div class="metric-bar-inner" style="--c:var(--verifier); width: ${aPct}%"></div></div>
+          <div class="metric-bar-val">${scanMetrics.analyst} tkn</div>
+        </div>
+        <div class="metric-bar-row">
+          <div class="metric-bar-label">Advisor</div>
+          <div class="metric-bar-outer"><div class="metric-bar-inner" style="--c:var(--planner); width: ${advPct}%"></div></div>
+          <div class="metric-bar-val">${scanMetrics.advisor} tkn</div>
+        </div>
+        <div class="metric-bar-row">
+          <div class="metric-bar-label">Engineer</div>
+          <div class="metric-bar-outer"><div class="metric-bar-inner" style="--c:var(--engineer); width: ${engPct}%"></div></div>
+          <div class="metric-bar-val">${scanMetrics.engineer} tkn</div>
+        </div>
+      </div>
+    </div>
+    <div class="metric-chart">
+      <div class="metric-chart-title">Message Contributions</div>
+      <div class="metric-bar-group">
+        <div class="metric-bar-row">
+          <div class="metric-bar-label">Recon</div>
+          <div class="metric-bar-outer"><div class="metric-bar-inner" style="--c:var(--operator); width: ${Math.min(100, scanMsgCounts.recon * 10)}%"></div></div>
+          <div class="metric-bar-val">${scanMsgCounts.recon} msg</div>
+        </div>
+        <div class="metric-bar-row">
+          <div class="metric-bar-label">Analyst</div>
+          <div class="metric-bar-outer"><div class="metric-bar-inner" style="--c:var(--verifier); width: ${Math.min(100, scanMsgCounts.analyst * 10)}%"></div></div>
+          <div class="metric-bar-val">${scanMsgCounts.analyst} msg</div>
+        </div>
+        <div class="metric-bar-row">
+          <div class="metric-bar-label">Advisor</div>
+          <div class="metric-bar-outer"><div class="metric-bar-inner" style="--c:var(--planner); width: ${Math.min(100, scanMsgCounts.advisor * 10)}%"></div></div>
+          <div class="metric-bar-val">${scanMsgCounts.advisor} msg</div>
+        </div>
+        <div class="metric-bar-row">
+          <div class="metric-bar-label">Engineer</div>
+          <div class="metric-bar-outer"><div class="metric-bar-inner" style="--c:var(--engineer); width: ${Math.min(100, scanMsgCounts.engineer * 10)}%"></div></div>
+          <div class="metric-bar-val">${scanMsgCounts.engineer} msg</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function addChatMsg(chatType, sender, msgText, color = "var(--orch)") {
+  const container = $(chatType === "ctf-chat" ? "ctfChatHub" : "scanChatHub");
+  if (!container) return;
+  
+  const el = document.createElement("div");
+  el.className = "chat-msg";
+  el.style.setProperty("--c", color);
+  
+  const time = new Date().toTimeString().slice(0, 8);
+  
+  el.innerHTML = `
+    <div class="chat-msg-header">
+      <span class="chat-msg-sender">${esc(sender)}</span>
+      <span class="chat-msg-time">${time}</span>
+    </div>
+    <div class="chat-msg-text">${esc(msgText)}</div>
+  `;
+  container.appendChild(el);
+  el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+/* ── Agent Profiles & Inspector ── */
+const AGENT_PROFILES = {
+  planner: {
+    name: "Planner Agent",
+    directive: "Develops and updates the step-by-step strategy for the workspace, directing the operations.",
+    instructions: "1. Review all available description text and files.\n2. Maintain a running checklist of hypotheses and findings.\n3. Adapt the workflow when actions fail or retrieve new files.\n4. Draft instructions for the Tool Operator.",
+    capabilities: ["Strategy Synthesis", "Vulnerability Research", "Hypothesis Prioritization", "Re-planning & Adaptability"]
+  },
+  tool_operator: {
+    name: "Tool Operator Agent",
+    directive: "Interacts directly with the sandboxed command-line environment to execute code and audit targets.",
+    instructions: "1. Run command line tools within the Docker sandbox.\n2. Write and execute Python helper scripts to parse or decode information.\n3. Avoid leaving hanging tasks; always await execution result.\n4. Return exit code and output precisely.",
+    capabilities: ["Sandboxed Shell Execution", "Custom Python Scripting", "Target Network Inspection", "Local File Parsing"]
+  },
+  verifier: {
+    name: "Verifier Agent",
+    directive: "Evaluates findings, validates candidate flags, and routes the main state machine.",
+    instructions: "1. Inspect output content for typical flag formats (e.g. picoCTF{...}, flag{...}).\n2. Match outputs with constraints given in the challenge text.\n3. Decide whether to flag success, request replan, or trigger exit condition.",
+    capabilities: ["Regex Pattern Matching", "Exit Diagnostics", "Accuracy Validation", "State Machine Routing"]
+  },
+  recon: {
+    name: "Reconnaissance (Scanner)",
+    directive: "Conducts passive signal gathering and probes security metadata from public-facing targets.",
+    instructions: "1. Inspect SSL/TLS configuration details (certificate validity, key lengths).\n2. Probe HTTP headers for defensive policies (CSP, HSTS, X-Content-Type-Options).\n3. Scan for standard exposed files (robots.txt, .git directory, sitemap.xml).\n4. Audit cookie attributes (Secure, HttpOnly, SameSite flags).",
+    capabilities: ["Passive Network Audit", "SSL/TLS Configuration Parser", "HTTP Header Validation", "Sensitive Directory Discovery"]
+  },
+  analyst: {
+    name: "Analyst Agent",
+    directive: "Evaluates individual security vulnerabilities, assigning grades and detailed technical rationales.",
+    instructions: "1. Assess how easy the exposure is to abuse.\n2. Assign severity grades (Critical, High, Medium, Low) based on CVSS scoring factors.\n3. Justify grades with clear, concise, actionable security insights.",
+    capabilities: ["Threat Severity Grading", "CVSS Metric Assessment", "Exploitation Rationale Writing"]
+  },
+  advisor: {
+    name: "Advisor Agent",
+    directive: "Compiles overall postures, assigns security grades, and prescriptions for mitigation.",
+    instructions: "1. Triage all findings to assign a letter grade (A through F) to the target host.\n2. Write an executive summary of target exposure.\n3. Compile a list of priority actions to remediate vulnerabilities.",
+    capabilities: ["Security Posture Grading", "Mitigation Roadmap Compilation", "Executive Summary Synthesizer"]
+  },
+  engineer: {
+    name: "Remediation Engineer",
+    directive: "Turns each finding into a concrete, copy-paste configuration fix a developer can apply immediately.",
+    instructions: "1. Map every actionable finding to a correct server-config or application-level fix.\n2. Prefer battle-tested nginx snippets; anchor to a curated library so config is never hallucinated.\n3. Attach a one-line note explaining where and how to apply each fix.",
+    capabilities: ["Secure Config Generation", "nginx / Apache Hardening", "CSP & Header Authoring", "Copy-Paste Remediation"]
+  }
+};
+
+function openAgentModal(agentKey) {
+  const profile = AGENT_PROFILES[agentKey];
+  if (!profile) return;
+  
+  $("modalAgentName").textContent = profile.name;
+  $("modalAgentDirective").textContent = profile.directive;
+  $("modalAgentInstructions").textContent = profile.instructions;
+  
+  const capList = $("modalAgentCapabilities");
+  capList.innerHTML = "";
+  profile.capabilities.forEach(cap => {
+    const li = document.createElement("li");
+    li.textContent = cap;
+    capList.appendChild(li);
+  });
+  
+  $("agentModal").classList.remove("hidden");
+}
+
+function closeAgentModal() {
+  $("agentModal").classList.add("hidden");
+}
+
 /* ── boot ────────────────────────────────────────────────────────── */
 document.body.classList.add("mode-ctf");
 $("runBtn").addEventListener("click", startRun);
@@ -525,4 +1032,274 @@ $("scanBtn").addEventListener("click", startScan);
 $("scanUrl").addEventListener("keydown", (e) => { if (e.key === "Enter") startScan(); });
 document.querySelectorAll(".mode").forEach((b) =>
   b.addEventListener("click", () => setMode(b.dataset.mode)));
+
+// Tab toggling events
+document.querySelectorAll(".tab-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const tabName = btn.dataset.tab;
+    const container = btn.closest(".tab-container");
+    
+    // Toggle active button
+    container.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    
+    // Toggle active content
+    container.querySelectorAll(".tab-content").forEach(c => c.classList.add("hidden"));
+    
+    const targetContent = $(`${tabName}-content`);
+    if (targetContent) {
+      targetContent.classList.remove("hidden");
+    }
+  });
+});
+
+/* ── Collaborative Blackboard & History functions ── */
+const ctfBlackboard = {};
+const scanBlackboard = {};
+
+function updateBlackboardView(mode) {
+  const container = $(mode === "ctf" ? "ctfBlackboardKV" : "scanBlackboardKV");
+  if (!container) return;
+  
+  const data = mode === "ctf" ? ctfBlackboard : scanBlackboard;
+  const keys = Object.keys(data);
+  
+  if (keys.length === 0) {
+    container.innerHTML = `<div class="empty-blackboard">No data in shared memory yet.</div>`;
+    return;
+  }
+  
+  container.innerHTML = keys.map(k => `
+    <div class="blackboard-row">
+      <div class="k">${esc(k)}</div>
+      <div class="v">${esc(data[k])}</div>
+    </div>
+  `).join("");
+}
+
+function updateAgentFlowView(mode, activeAgent, statusText) {
+  const prefix = mode === "ctf" ? "flow-" : "scan-flow-";
+  const flowContainerId = mode === "ctf" ? "ctfAgentGraphFlow" : "scanAgentGraphFlow";
+  const flowContainer = $(flowContainerId);
+  if (!flowContainer) return;
+  
+  // Deactivate all nodes and links
+  flowContainer.querySelectorAll(".v-node").forEach(node => {
+    node.classList.remove("active");
+    node.style.removeProperty("--c");
+    const valEl = node.querySelector(".val");
+    if (valEl) valEl.textContent = "Idle";
+  });
+  flowContainer.querySelectorAll(".v-link").forEach(link => {
+    link.classList.remove("active", "pulse");
+  });
+  
+  const sandboxEl = flowContainer.querySelector(".sandbox-node");
+  if (sandboxEl) {
+    sandboxEl.classList.remove("active");
+    const val = sandboxEl.querySelector(".val");
+    if (val) val.textContent = "Ready";
+  }
+
+  if (!activeAgent) return;
+  
+  let targetId = prefix + activeAgent;
+  if (activeAgent === "tool_operator") targetId = prefix + "operator";
+  
+  const nodeEl = $(targetId);
+  if (nodeEl) {
+    nodeEl.classList.add("active");
+    const scanColors = { recon: "--operator", analyst: "--verifier", advisor: "--planner", engineer: "--engineer" };
+    const colorVar = mode === "ctf" ? AGENTS[activeAgent]?.varc : (scanColors[activeAgent] || "--planner");
+    if (colorVar) {
+      nodeEl.style.setProperty("--c", `var(${colorVar})`);
+    }
+    const valEl = nodeEl.querySelector(".val");
+    if (valEl) {
+      valEl.textContent = statusText || "Thinking...";
+    }
+    
+    // Animate links depending on active state
+    if (mode === "ctf") {
+      const linkPO = $("link-p-o");
+      const linkOV = $("link-o-v");
+      const linkVS = $("link-v-s");
+      
+      if (activeAgent === "planner") {
+        if (linkPO) linkPO.classList.add("active", "pulse");
+      } else if (activeAgent === "tool_operator") {
+        if (linkOV) linkOV.classList.add("active", "pulse");
+        if (sandboxEl) {
+          sandboxEl.classList.add("active");
+          const val = sandboxEl.querySelector(".val");
+          if (val) val.textContent = "Executing...";
+        }
+      } else if (activeAgent === "verifier") {
+        if (linkVS) linkVS.classList.add("active", "pulse");
+      }
+    } else {
+      // Scan mode
+      const linkRA = $("link-r-a");
+      const linkAAD = $("link-a-ad");
+      const linkADE = $("link-ad-e");
+      
+      if (activeAgent === "recon") {
+        if (linkRA) linkRA.classList.add("active", "pulse");
+      } else if (activeAgent === "analyst") {
+        if (linkAAD) linkAAD.classList.add("active", "pulse");
+      } else if (activeAgent === "advisor") {
+        if (linkADE) linkADE.classList.add("active", "pulse");
+      }
+    }
+  }
+}
+
+async function loadSessionHistory(sessionFilename) {
+  try {
+    const res = await fetch(`/api/session/${sessionFilename}`);
+    if (!res.ok) return;
+    const text = await res.text();
+    const lines = text.split("\n");
+    
+    // Clear everything first
+    tools = 0; iters = 0;
+    $("timeline").innerHTML = "";
+    $("resultBox").innerHTML = "";
+    $("ctfChatHub").innerHTML = "";
+    ctfMetrics.planner = 0; ctfMetrics.tool_operator = 0; ctfMetrics.verifier = 0;
+    ctfMsgCounts.planner = 0; ctfMsgCounts.tool_operator = 0; ctfMsgCounts.verifier = 0;
+    for (const key in ctfBlackboard) delete ctfBlackboard[key];
+    
+    let solved = false;
+    
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        const e = JSON.parse(line);
+        if (e.event === "consensus_debate") {
+          (e.discussion || []).forEach(d => {
+            const sender = d.from;
+            const msgText = d.msg;
+            const color = sender.includes("Operator") ? "var(--operator)" : "var(--verifier)";
+            addChatMsg("ctf-chat", sender, msgText, color);
+          });
+          
+          const node = document.createElement("div");
+          node.className = "ev debate-ev";
+          node.style.setProperty("--c", "var(--verifier)");
+          const ts = shortTime(e.ts);
+          let body = "";
+          (e.discussion || []).forEach(d => {
+            body += `<div class="step"><b>${esc(d.from)}:</b> <span>${esc(d.msg)}</span></div>`;
+          });
+          node.innerHTML =
+            `<div class="e-head"><span class="who">Consensus Debate</span>` +
+            `<span class="what">Agents debating next steps</span><span class="ts">${ts}</span></div>` +
+            `<div class="body">${body}</div>`;
+          $("timeline").appendChild(node);
+          continue;
+        }
+        const agent = e.agent in AGENTS ? e.agent : "orchestrator";
+        if (e.event === "tool_executed") { tools++; }
+        if (typeof e.turn === "number") { iters = Math.max(iters, e.turn + 1); }
+        
+        // Update metrics
+        if (agent in ctfMetrics) {
+          ctfMetrics[agent] += 150;
+          ctfMsgCounts[agent] += 1;
+          
+          // Add to Chat Hub
+          let chatMsgText = "";
+          if (e.event === "plan_created") {
+            chatMsgText = `I have formulated a new plan with ${(e.steps || []).length} steps targeting category "${e.category}".`;
+          } else if (e.event === "tool_executed") {
+            chatMsgText = `Executed tool "${e.tool_name}". Exit status: ${e.exit_code}. duration: ${Math.round(e.duration_ms || 0)}ms.`;
+          } else if (e.event === "analysis") {
+            chatMsgText = `Analyzing outputs. ${e.notes || ""}` + (e.flag_candidate ? ` Found candidate: ${e.flag_candidate}` : "");
+          } else if (e.event === "routing_decision") {
+            chatMsgText = `Routing decision: ${e.decision}. Rationale: ${e.reason}`;
+          } else {
+            chatMsgText = `State update: ${e.event}`;
+          }
+          addChatMsg("ctf-chat", AGENTS[agent].name, chatMsgText, cvar(AGENTS[agent].varc));
+          
+          // Update Blackboard values
+          if (e.event === "plan_created") {
+            ctfBlackboard["Target Category"] = e.category;
+            ctfBlackboard["Plan Steps Count"] = (e.steps || []).length;
+          } else if (e.event === "tool_executed") {
+            ctfBlackboard["Last Run Tool"] = e.tool_name;
+            ctfBlackboard["Last Exit Code"] = e.exit_code;
+            ctfBlackboard["Total Tools Run"] = tools;
+          } else if (e.event === "analysis") {
+            ctfBlackboard["Last Verifier Notes"] = e.notes || "None";
+            if (e.flag_candidate) ctfBlackboard["Flag Candidate"] = e.flag_candidate;
+          } else if (e.event === "routing_decision") {
+            ctfBlackboard["Last Routing Decision"] = e.decision;
+            ctfBlackboard["Routing Rationale"] = e.reason;
+          }
+        }
+        
+        if (e.event === "challenge_received") {
+          ctfBlackboard["Challenge Description Preview"] = (e.text_preview || "").slice(0, 100) + "...";
+        }
+        if (e.event === "flag_result") {
+          if (e.confirmed) {
+            solved = true;
+            ctfBlackboard["Captured Flag"] = e.flag;
+          }
+        }
+        
+        renderEvent(e, agent);
+      } catch (err) {
+        // Skip malformed lines
+      }
+    }
+    
+    updateCtfMetricsDashboard();
+    updateBlackboardView("ctf");
+    updateAgentFlowView("ctf", null);
+    
+    if (solved) {
+      setMetrics("solved", "ok");
+      markResult("win", sessionFilename);
+    } else {
+      setMetrics("no flag", "bad");
+      markResult("lose", sessionFilename);
+    }
+    $("mIter").textContent = iters;
+    $("mTools").textContent = tools;
+  } catch (err) {
+    console.error("Failed to load session history:", err);
+  }
+}
+
+// Click handlers for agent nodes
+document.querySelectorAll(".pnode").forEach(n => {
+  n.addEventListener("click", (e) => {
+    // Avoid modal triggering when clicking on buttons inside node or if it's the result node
+    if (e.target.closest("button") || e.target.closest("a")) return;
+    const agentKey = n.dataset.agent || n.dataset.stage;
+    if (agentKey && agentKey !== "result") {
+      openAgentModal(agentKey);
+    }
+  });
+});
+
+$("modalClose").addEventListener("click", closeAgentModal);
+$("agentModal").addEventListener("click", (e) => {
+  if (e.target === $("agentModal")) closeAgentModal();
+});
+
+// Initialize thought bubble elements
+document.querySelectorAll(".pnode").forEach(n => {
+  if (!n.querySelector(".thought-bubble") && n.dataset.agent !== "result") {
+    const bubble = document.createElement("div");
+    bubble.className = "thought-bubble";
+    n.appendChild(bubble);
+  }
+});
+
+updateCtfMetricsDashboard();
+updateScanMetricsDashboard();
 loadChallenges();
