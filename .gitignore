@@ -15,3 +15,12 @@ Thumbs.db
 .idea/
 *.swp
 *~
+# User-uploaded challenges
+uploads/
+
+# Python cache & virtualenvs
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.claude/

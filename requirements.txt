@@ -21,6 +21,12 @@ structlog>=24.0.0
 click>=8.1.0
 rich>=13.0.0
 
+# Web UI (FastAPI backend + hand-written front-end in web/)
+fastapi>=0.110.0
+uvicorn>=0.27.0
+python-multipart>=0.0.9   # custom challenge uploads
+httpx>=0.27.0             # defensive web-security scanner
+
 # Security tooling (optional: pwntools for binary challenges)
 # pwntools>=4.12.0  # Uncomment if targeting Pwn/RE challenges
 

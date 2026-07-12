@@ -1,0 +1,17 @@
+Challenge: Crypto — One Byte Away
+Category hint: crypto
+Difficulty: Medium
+Points: 200
+
+Description:
+We captured a file 'cipher.hex' containing a hex-encoded blob. Our analysts
+believe every byte of the original message was XOR-ed against the same single,
+unknown byte before being hex-encoded. The key space is tiny — there are only
+256 possibilities.
+
+Your goal: recover the plaintext flag from cipher.hex.
+
+Flag format: picoCTF{...}
+
+Files provided:
+  - cipher.hex  (ASCII hex text)

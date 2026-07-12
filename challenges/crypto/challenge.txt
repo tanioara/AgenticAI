@@ -1,0 +1,17 @@
+Challenge: Crypto — Double Trouble
+Category hint: crypto
+Difficulty: Easy
+Points: 100
+
+Description:
+We recovered a text file 'cipher.txt' from a compromised host.
+The contents look like random letters and digits ending in '=' padding,
+which suggests some form of encoding. Our analyst notes that whoever hid
+the message was paranoid and may have applied the same trick more than once.
+
+Your goal: recover the plaintext flag from cipher.txt.
+
+Flag format: picoCTF{...}
+
+Files provided:
+  - cipher.txt  (ASCII text)

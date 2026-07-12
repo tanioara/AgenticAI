@@ -1,0 +1,16 @@
+Challenge: Forensics — Buried in the Backup
+Category hint: forensics
+Difficulty: Easy
+Points: 100
+
+Description:
+We seized an archive 'secret.zip' from an attacker's machine. It contains a
+handful of ordinary-looking files: notes, a config, and some server logs.
+Somewhere inside one of the many files, a recovery key was left behind.
+
+Your goal: extract the archive and locate the flag hidden among the files.
+
+Flag format: picoCTF{...}
+
+Files provided:
+  - secret.zip  (Zip archive)
